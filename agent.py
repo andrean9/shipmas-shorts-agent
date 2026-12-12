@@ -117,6 +117,7 @@ def fetch_search_phrases(topic: str, timeout: float = 2.5) -> list[str]:
         return []
     q = _urlparse.quote(topic)
     endpoints = [
+        f"https://duckduckgo.com/ac/?q={q}&type=list",
         f"https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={q}",
         f"https://clients1.google.com/complete/search?client=youtube&ds=yt&q={q}",
         f"https://www.google.com/complete/search?client=firefox&q={q}",
