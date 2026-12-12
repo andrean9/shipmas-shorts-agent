@@ -162,7 +162,34 @@ def _validate(pkg: dict, duration: int, language: str) -> str:
     )
 
 
-def _format_package(pkg: dict, req: dict, phrases: list[str]) -> str:
+def fetch_trend_videos(topic: str, timeout: float = 6.0) -> list[dict]:
+    """Real TikTok trend evidence via Monid free search; [] when unavailable."""
+    key = os.getenv("MONID_API_KEY", "").strip()
+    if not (key and topic):
+        return []
+    body = _json.dumps({"provider": "sft", "endpoint": "/free/tiktok/search",
+                        "input": {"body": {"query": topic, "limit": 5,
+                                           "sortBy": "most-liked",
+                                           "postedWithin": "this-month"}}}).encode()
+    req = _urlrequest.Request("https://api.monid.ai/v1/run", data=body, method="POST",
+                              headers={"Authorization": f"Bearer {key}",
+                                       "Content-Type": "application/json"})
+    try:
+        with _urlrequest.urlopen(req, timeout=timeout) as resp:
+            data = _json.loads(resp.read().decode("utf-8", errors="replace"))
+        videos = (data.get("output") or {}).get("videos") or []
+        out = []
+        for v in videos[:3]:
+            out.append({"text": str(v.get("text", ""))[:90],
+                        "views": int(v.get("views") or 0),
+                        "likes": int(v.get("likes") or 0),
+                        "handle": str((v.get("author") or {}).get("handle", ""))})
+        return [v for v in out if v["views"] > 0]
+    except Exception:
+        return []
+
+
+def _format_package(pkg: dict, req: dict, phrases: list[str], videos: list[dict] | None = None) -> str:
     lines = [f"**{AGENT_DISPLAY_NAME}** — {req['duration']}s {req['platform']} script: {req['topic']}", ""]
     hooks = [str(h) for h in pkg.get("hooks", []) if str(h).strip()]
     if hooks:
@@ -183,9 +210,14 @@ def _format_package(pkg: dict, req: dict, phrases: list[str]) -> str:
     tags = " ".join(str(t) for t in pkg.get("hashtags", []))
     lines.append(f"**Caption:** {caption} {tags}".strip())
     lines.append("")
+    if videos:
+        top = videos[0]
+        lines.append(
+            f"**Trend evidence** (live TikTok, last 30 days): top video @{top['handle']} "
+            f"{top['views']:,} views · {top['likes']:,} likes — \"{top['text']}\"")
     if phrases:
-        lines.append("**Real search demand used** (YouTube autocomplete): " + "; ".join(phrases[:5]))
-    else:
+        lines.append("**Real search demand used** (search autocomplete): " + "; ".join(phrases[:5]))
+    if not videos and not phrases:
         lines.append("**Trend data:** unavailable right now — script written without it, nothing invented.")
     lines.append(f"**Timing check:** {_validate(pkg, req['duration'], req['language'])}")
     return "\n".join(lines)
@@ -199,11 +231,19 @@ async def run_specialist_task(
     """Shorts script package: real search phrases + one LLM JSON call + timing validation."""
     started = time.perf_counter()
     req = parse_request(user_text)
-    phrases = await asyncio.to_thread(fetch_search_phrases, req["topic"])
+    phrases, videos = await asyncio.gather(
+        asyncio.to_thread(fetch_search_phrases, req["topic"]),
+        asyncio.to_thread(fetch_trend_videos, req["topic"]),
+    )
+    trend_note = ""
+    if videos:
+        trend_note = ("Live TikTok trend evidence (last 30 days): " + "; ".join(
+            f"@{v['handle']} {v['views']:,} views \"{v['text']}\"" for v in videos) + "\n")
     prompt = (
         f"Topic: {req['topic']}\nPlatform: {req['platform']}\nDuration: {req['duration']} seconds\n"
         f"Language: {req['language']}\n"
-        + (f"Real YouTube search phrases for this topic: {'; '.join(phrases)}\n" if phrases else "")
+        + (f"Real search phrases for this topic: {'; '.join(phrases)}\n" if phrases else "")
+        + trend_note
         + "Write the script package now."
     )
     result = await asyncio.to_thread(
@@ -220,7 +260,7 @@ async def run_specialist_task(
     except Exception:
         pkg = None
     if isinstance(pkg, dict) and pkg.get("segments"):
-        text = _format_package(pkg, req, phrases)
+        text = _format_package(pkg, req, phrases, videos)
     else:
         # Honest fallback: raw model/stub text, agent name first, trend evidence attached.
         text = f"**{AGENT_DISPLAY_NAME}** — {req['duration']}s {req['platform']}: {req['topic']}\n\n{raw}"
