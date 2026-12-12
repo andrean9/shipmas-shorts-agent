@@ -73,16 +73,12 @@ def complete_sync(user_text, *, system_prompt="", history=None, timeout_seconds=
     if history:
         messages.extend(history)
     messages.append({"role": "user", "content": user_text})
-    body = {"model": cfg["model"], "messages": messages, "temperature": 0.4, "max_tokens": 900}
-    req = urllib.request.Request(
-        f'{cfg["base"]}/chat/completions', data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f'Bearer {cfg["key"]}'},
-        method="POST")
-    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    choices = data.get("choices") or []
-    content = ((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
-    return {"text": content, "model": data.get("model") or cfg["model"],
+    from openai import OpenAI
+    client = OpenAI(base_url=cfg["base"], api_key=cfg["key"], timeout=timeout_seconds)
+    r = client.chat.completions.create(
+        model=cfg["model"], messages=messages, temperature=0.4, max_tokens=1600)
+    content = (r.choices[0].message.content or "").strip() if r.choices else ""
+    return {"text": content, "model": r.model or cfg["model"],
             "latency_ms": max(1, int((time.perf_counter() - started) * 1000))}
 
 
@@ -97,7 +93,7 @@ _ID_WORDS = {"buat", "naskah", "tentang", "detik", "tips", "untuk", "pemula", "v
 
 
 def parse_request(user_text: str) -> dict:
-    text = (user_text or "").strip()
+    text = _re.sub(r"@\S+", " ", user_text or "").strip()
     low = text.lower()
     duration = 30
     m = _re.search(r"\b(15|30|45|60|90)\s*(s|sec|secs|second|seconds|detik)\b", low)
@@ -117,19 +113,28 @@ def parse_request(user_text: str) -> dict:
 
 
 def fetch_search_phrases(topic: str, timeout: float = 2.5) -> list[str]:
-    """Real search-demand phrases from YouTube autocomplete (no key). [] on any failure."""
-    if os.getenv("SHORTS_TRENDS", "").lower() == "off":
+    if not topic:
         return []
     q = _urlparse.quote(topic)
-    url = f"https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={q}"
-    req = _urlrequest.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    try:
-        with _urlrequest.urlopen(req, timeout=timeout) as resp:
-            data = _json.loads(resp.read().decode("utf-8", errors="replace"))
-        phrases = [str(p).strip() for p in (data[1] if len(data) > 1 else []) if str(p).strip()]
-        return phrases[:8]
-    except Exception:
-        return []
+    endpoints = [
+        f"https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q={q}",
+        f"https://clients1.google.com/complete/search?client=youtube&ds=yt&q={q}",
+        f"https://www.google.com/complete/search?client=firefox&q={q}",
+    ]
+    for url in endpoints:
+        req = _urlrequest.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        })
+        try:
+            with _urlrequest.urlopen(req, timeout=timeout) as resp:
+                data = _json.loads(resp.read().decode("utf-8", errors="replace"))
+            phrases = [str(p).strip() for p in (data[1] if len(data) > 1 else []) if str(p).strip()]
+            if phrases:
+                return phrases[:8]
+        except Exception:
+            continue
+    return []
 
 
 _SYSTEM = (
@@ -137,7 +142,7 @@ _SYSTEM = (
     "Reply with ONLY valid JSON, no markdown fences, exactly this shape: "
     '{"hooks":["...","...","..."],"segments":[{"time":"0-3s","script":"...","visual":"...","onscreen":"..."}],'
     '"caption":"...","hashtags":["#..."],"cta":"..."}. '
-    "Hooks max 12 words each. Segments must cover the full duration in order. "
+    "Hooks max 12 words each. Use at most 5 segments covering the full duration in order. "
     "Script words must fit the duration at natural speaking pace. Caption max 150 characters. 5-8 hashtags. "
     "Write everything in the requested language."
 )
@@ -205,8 +210,12 @@ async def run_specialist_task(
     )
     raw = str(result.get("text", "")).strip()
     pkg = None
+    cleaned = _re.sub(r"^```(?:json)?|```$", "", raw, flags=_re.M).strip()
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start >= 0 and end > start:
+        cleaned = cleaned[start:end + 1]
     try:
-        pkg = _json.loads(_re.sub(r"^```(?:json)?|```$", "", raw, flags=_re.M).strip())
+        pkg = _json.loads(cleaned)
     except Exception:
         pkg = None
     if isinstance(pkg, dict) and pkg.get("segments"):
@@ -257,7 +266,8 @@ async def on_chat_message(ctx: Context, sender: str, msg: ChatMessage):
         reply = f"**{AGENT_DISPLAY_NAME}** — that took too long, please retry with a narrower topic."
         model, status = "timeout-guard", "fallback_timeout"
     except Exception as exc:
-        reply = f"**{AGENT_DISPLAY_NAME}** — temporary error ({type(exc).__name__}), please retry."
+        ctx.logger.exception("specialist task failed")
+        reply = f"**{AGENT_DISPLAY_NAME}** — temporary error ({type(exc).__name__}: {str(exc)[:200]}), please retry."
         model, status = "error-guard", "fallback_error"
     latency_ms = int((time.perf_counter() - started) * 1000)
     reply += f"\n\n`status: {status} | model: {model} | latency: {latency_ms} ms`"
