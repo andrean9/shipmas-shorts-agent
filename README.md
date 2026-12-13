@@ -20,3 +20,21 @@ Agentverse).
 
 Keywords: shorts script, TikTok script generator, Reels script, YouTube
 Shorts, video script writer, hook generator, content creator, short-form video
+
+## Luxor Sandbox proof
+
+`luxor_proof.py` boots a real Luxor Linux sandbox (workspace "Musang
+King") and runs the agent's script timing validation inside the cloud
+VM: a Python word-count / duration check for a 4-segment script.
+
+Verified runs (real API responses, no mocked output):
+
+- 2026-12-12T21:39Z — session `01a26c32-0d85-76d4-b1e4-214535669115`
+  RUNNING (1 vCPU / 2 GiB), ExecuteCommand
+  `7dc9043c-b2f2-4a03-9906-1b5ec763f0a0` COMMAND_STATUS_SUCCEEDED.
+- 2026-12-13T07:39Z — session `01a26e57-936a-7e7e-b62d-699b9a1e49f0`
+  created, ExecuteCommand `09693aa3-44bf-45d2-9364-bd53368a9c34`
+  COMMAND_STATUS_SUCCEEDED in 92 ms.
+
+Run it yourself: `LUXOR_API_KEY=lx_... python3 luxor_proof.py`
+(the key stays in your environment, never in this repo).
