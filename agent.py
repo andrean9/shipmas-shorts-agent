@@ -143,8 +143,9 @@ _SYSTEM = (
     "Reply with ONLY valid JSON, no markdown fences, exactly this shape: "
     '{"hooks":["...","...","..."],"segments":[{"time":"0-3s","script":"...","visual":"...","onscreen":"..."}],'
     '"caption":"...","hashtags":["#..."],"cta":"..."}. '
-    "Hooks max 12 words each. Use at most 5 segments covering the full duration in order. "
-    "Script words must fit the duration at natural speaking pace. Caption max 150 characters. 5-8 hashtags. "
+    "Hooks max 12 words each. The FIRST segment script MUST be exactly hooks[0] word for word. "
+    "Use at most 4 segments covering the full duration in order. Visual max 8 words, onscreen max 5 words. Total script words must fill the duration: "
+    "aim duration x 2.5 words English or x 2.2 Indonesian, within 10 percent. Caption max 150 characters. 5-8 hashtags. "
     "Write everything in the requested language."
 )
 
@@ -162,7 +163,7 @@ def _validate(pkg: dict, duration: int, language: str) -> str:
     )
 
 
-def fetch_trend_videos(topic: str, timeout: float = 6.0) -> list[dict]:
+def fetch_trend_videos(topic: str, timeout: float = 3.5) -> list[dict]:
     """Real TikTok trend evidence via Monid free search; [] when unavailable."""
     key = os.getenv("MONID_API_KEY", "").strip()
     if not (key and topic):
@@ -197,6 +198,9 @@ def _format_package(pkg: dict, req: dict, phrases: list[str], videos: list[dict]
         for alt in hooks[1:3]:
             lines.append(f"- Alt hook: {alt}")
         lines.append("")
+    segs = pkg.get("segments", [])
+    if hooks and segs:
+        segs[0]["script"] = hooks[0]
     lines.append("| Time | Say this | Visual | On-screen text |")
     lines.append("|---|---|---|---|")
     for seg in pkg.get("segments", []):
@@ -231,10 +235,13 @@ async def run_specialist_task(
     """Shorts script package: real search phrases + one LLM JSON call + timing validation."""
     started = time.perf_counter()
     req = parse_request(user_text)
-    phrases, videos = await asyncio.gather(
-        asyncio.to_thread(fetch_search_phrases, req["topic"]),
-        asyncio.to_thread(fetch_trend_videos, req["topic"]),
-    )
+    try:
+        phrases, videos = await asyncio.wait_for(asyncio.gather(
+            asyncio.to_thread(fetch_search_phrases, req["topic"]),
+            asyncio.to_thread(fetch_trend_videos, req["topic"]),
+        ), timeout=3.5)
+    except Exception:
+        phrases, videos = [], []
     trend_note = ""
     if videos:
         trend_note = ("Live TikTok trend evidence (last 30 days): " + "; ".join(
@@ -247,7 +254,7 @@ async def run_specialist_task(
         + "Write the script package now."
     )
     result = await asyncio.to_thread(
-        complete_sync, prompt, system_prompt=_SYSTEM, history=history, timeout_seconds=11.0
+        complete_sync, prompt, system_prompt=_SYSTEM, history=None, timeout_seconds=11.0
     )
     raw = str(result.get("text", "")).strip()
     pkg = None
@@ -259,6 +266,13 @@ async def run_specialist_task(
         pkg = _json.loads(cleaned)
     except Exception:
         pkg = None
+        # Repair truncated JSON: trim to last complete segment object.
+        cut = cleaned.rfind('},{"time"')
+        if cut > 0:
+            try:
+                pkg = _json.loads(cleaned[:cut] + '}],"caption":"","hashtags":[],"cta":""}')
+            except Exception:
+                pkg = None
     if isinstance(pkg, dict) and pkg.get("segments"):
         text = _format_package(pkg, req, phrases, videos)
     else:
